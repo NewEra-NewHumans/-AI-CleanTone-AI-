@@ -1,12 +1,14 @@
-name: Deploy Web PWA & Build Android APK
+name: Deploy Web PWA & Release Android APK
 
 on:
   push:
     branches: [main, master]
+    tags:
+      - 'v*'
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
   pages: write
   id-token: write
 
@@ -95,3 +97,23 @@ jobs:
         with:
           name: CleanTone-AI-Android-Debug-APK
           path: android/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            TAG="${{ github.ref_name }}"
+          else
+            TAG="v1.0.${{ github.run_number }}"
+          fi
+          APK_FILE="CleanTone-AI-${TAG}-android.apk"
+          cp android/app/build/outputs/apk/debug/app-debug.apk "$APK_FILE"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK_FILE" --clobber
+          else
+            gh release create "$TAG" "$APK_FILE" \
+              --title "清音 AI（CleanTone AI）${TAG}" \
+              --notes "Android 安装包（直接下载下方 .apk 文件安装即可）。iPhone/iPad 用户可直接在 Safari 打开 GitHub Pages 网页版并「添加到主屏幕」离线使用。" \
+              --latest
+          fi
