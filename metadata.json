@@ -1,0 +1,6 @@
+{
+  "name": "净音 AI",
+  "description": "手机端 AI 视频人声降噪与清晰增强工具，一键消除背景噪音，让人物说话的声音更加清晰自然。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
