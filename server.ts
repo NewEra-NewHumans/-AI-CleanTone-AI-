@@ -26,20 +26,35 @@ const JOB_TTL_MS = 30 * 60 * 1000; // 30 minutes auto-cleanup
 const JOBS_ROOT = path.resolve(os.tmpdir(), 'cleanvoice-ai-jobs');
 const INCOMING_DIR = path.resolve(JOBS_ROOT, '_incoming');
 
-const ALLOWED_EXTENSIONS = new Set([
-  '.mp4',
-  '.mov',
-  '.m4v',
-  '.webm',
-  '.mkv',
-  '.avi',
-  '.3gp',
-]);
+const MAX_ACTIVE_JOBS = 30;
+const MAX_CONCURRENT_PIPELINES = 4;
+const MAX_EXTERNAL_WAV_BYTES = 200 * 1024 * 1024; // 200 MB
+const FFMPEG_STAGE_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes per stage
+const FFMPEG_PROBE_LEVEL_TIMEOUT_MS = 30 * 1000; // 30 seconds for volumedetect
+
+const VIDEO_MIME_BY_EXT: Record<string, string> = {
+  '.mp4': 'video/mp4',
+  '.mov': 'video/quicktime',
+  '.m4v': 'video/x-m4v',
+  '.webm': 'video/webm',
+  '.mkv': 'video/x-matroska',
+  '.avi': 'video/x-msvideo',
+  '.3gp': 'video/3gpp',
+};
+
+const ALLOWED_EXTENSIONS = new Set(Object.keys(VIDEO_MIME_BY_EXT));
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-fs.mkdirSync(INCOMING_DIR, { recursive: true });
+fs.mkdirSync(JOBS_ROOT, { recursive: true, mode: 0o700 });
+fs.mkdirSync(INCOMING_DIR, { recursive: true, mode: 0o700 });
+try {
+  fs.chmodSync(JOBS_ROOT, 0o700);
+  fs.chmodSync(INCOMING_DIR, 0o700);
+} catch {
+  // Best-effort permission tightening on non-POSIX filesystems
+}
 
 interface InternalJob {
   jobId: string;
@@ -63,12 +78,36 @@ interface InternalJob {
 }
 
 const jobs = new Map<string, InternalJob>();
+let activePipelines = 0;
+
+function isBlockedMetadataHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (
+    host === '169.254.169.254' ||
+    host === 'metadata.google.internal' ||
+    host === 'metadata' ||
+    host === '0.0.0.0' ||
+    host === '::'
+  ) {
+    return true;
+  }
+  if (host.startsWith('169.254.') || host.startsWith('fe80:')) {
+    return true;
+  }
+  return false;
+}
 
 function isValidExternalServiceUrl(rawUrl: string | undefined): string | null {
   if (!rawUrl || !rawUrl.trim()) return null;
   try {
     const parsed = new URL(rawUrl.trim());
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    if (parsed.username || parsed.password) {
+      return null;
+    }
+    if (isBlockedMetadataHost(parsed.hostname)) {
       return null;
     }
     return parsed.toString().replace(/\/+$/, '');
@@ -245,8 +284,20 @@ function runFfmpegWithProgress(
       stdio: ['ignore', 'pipe', 'pipe'],
     });
 
+    let settled = false;
     let stderrTail = '';
     let stdoutBuffer = '';
+
+    const killTimer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      child.kill('SIGTERM');
+      setTimeout(() => {
+        if (!child.killed) child.kill('SIGKILL');
+      }, 3000).unref();
+      reject(new Error('FFmpeg timed out'));
+    }, FFMPEG_STAGE_TIMEOUT_MS);
+    killTimer.unref();
 
     child.stdout.on('data', (chunk: Buffer) => {
       stdoutBuffer += chunk.toString('utf8');
@@ -273,8 +324,16 @@ function runFfmpegWithProgress(
       }
     });
 
-    child.on('error', (err) => reject(err));
+    child.on('error', (err) => {
+      clearTimeout(killTimer);
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
     child.on('close', (code) => {
+      clearTimeout(killTimer);
+      if (settled) return;
+      settled = true;
       if (code === 0) {
         resolve();
       } else {
@@ -296,10 +355,24 @@ async function measureAudioLevels(
     let stderr = '';
     child.stderr.on('data', (chunk: Buffer) => {
       stderr += chunk.toString('utf8');
+      if (stderr.length > 8192) {
+        stderr = stderr.slice(-8192);
+      }
     });
     await new Promise<void>((resolve) => {
-      child.on('close', () => resolve());
-      child.on('error', () => resolve());
+      const timer = setTimeout(() => {
+        child.kill('SIGKILL');
+        resolve();
+      }, FFMPEG_PROBE_LEVEL_TIMEOUT_MS);
+      timer.unref();
+      child.on('close', () => {
+        clearTimeout(timer);
+        resolve();
+      });
+      child.on('error', () => {
+        clearTimeout(timer);
+        resolve();
+      });
     });
     const meanMatch = stderr.match(/mean_volume:\s*(-?[\d.]+)\s*dB/);
     const maxMatch = stderr.match(/max_volume:\s*(-?[\d.]+)\s*dB/);
@@ -310,6 +383,14 @@ async function measureAudioLevels(
   } catch {
     return { meanDb: null, maxDb: null };
   }
+}
+
+function isValidWavBuffer(buf: Buffer): boolean {
+  if (buf.byteLength < 44) return false;
+  return (
+    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buf.subarray(8, 12).toString('ascii') === 'WAVE'
+  );
 }
 
 async function denoiseWithExternalService(
@@ -329,6 +410,7 @@ async function denoiseWithExternalService(
     const response = await fetch(`${serviceUrl}/api/v1/denoise`, {
       method: 'POST',
       body: form,
+      redirect: 'error',
       signal: AbortSignal.timeout(180000),
     });
 
@@ -336,11 +418,28 @@ async function denoiseWithExternalService(
       return false;
     }
 
-    const arrayBuffer = await response.arrayBuffer();
-    if (arrayBuffer.byteLength < 44) {
+    const contentLengthHeader = Number(response.headers.get('content-length') || '0');
+    if (
+      Number.isFinite(contentLengthHeader) &&
+      contentLengthHeader > MAX_EXTERNAL_WAV_BYTES
+    ) {
       return false;
     }
-    fs.writeFileSync(cleanWavPath, Buffer.from(arrayBuffer));
+
+    const arrayBuffer = await response.arrayBuffer();
+    if (
+      arrayBuffer.byteLength < 44 ||
+      arrayBuffer.byteLength > MAX_EXTERNAL_WAV_BYTES
+    ) {
+      return false;
+    }
+
+    const outBuf = Buffer.from(arrayBuffer);
+    if (!isValidWavBuffer(outBuf)) {
+      return false;
+    }
+
+    fs.writeFileSync(cleanWavPath, outBuf);
     return true;
   } catch {
     return false;
@@ -348,6 +447,7 @@ async function denoiseWithExternalService(
 }
 
 async function processJobPipeline(job: InternalJob): Promise<void> {
+  activePipelines += 1;
   const startedAt = Date.now();
   const durationSec = job.metadata.durationSec;
 
@@ -562,6 +662,29 @@ async function processJobPipeline(job: InternalJob): Promise<void> {
         ? '导出合成视频失败，请更换视频或重试。'
         : '音频提取或降噪过程中出现异常，请确认视频格式完整后重试。';
     job.updatedAt = Date.now();
+  } finally {
+    activePipelines = Math.max(0, activePipelines - 1);
+  }
+}
+
+function evictExpiredOrFinishedJobs(): void {
+  const now = Date.now();
+  for (const [id, job] of jobs.entries()) {
+    if (now - job.updatedAt > JOB_TTL_MS) {
+      safeRemoveDir(job.dirPath);
+      jobs.delete(id);
+    }
+  }
+  if (jobs.size < MAX_ACTIVE_JOBS) return;
+
+  const evictable = Array.from(jobs.values())
+    .filter((j) => j.status === 'completed' || j.status === 'failed')
+    .sort((a, b) => a.updatedAt - b.updatedAt);
+
+  for (const oldJob of evictable) {
+    if (jobs.size < MAX_ACTIVE_JOBS) break;
+    safeRemoveDir(oldJob.dirPath);
+    jobs.delete(oldJob.jobId);
   }
 }
 
@@ -591,7 +714,13 @@ const upload = multer({
 
 async function startServer() {
   const app = express();
-  app.use(express.json());
+  app.disable('x-powered-by');
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    next();
+  });
+  app.use(express.json({ limit: '16kb' }));
 
   // Periodic cleanup of expired temporary video directories
   setInterval(() => {
@@ -671,6 +800,13 @@ async function startServer() {
         return;
       }
 
+      evictExpiredOrFinishedJobs();
+      if (jobs.size >= MAX_ACTIVE_JOBS) {
+        safeUnlink(uploadedFile.path);
+        res.status(503).json({ error: '当前服务端处理队列已满，请稍后重试。' });
+        return;
+      }
+
       const jobId = crypto.randomUUID();
       const jobDir = resolveJobDir(jobId);
       if (!jobDir) {
@@ -679,16 +815,23 @@ async function startServer() {
         return;
       }
 
-      fs.mkdirSync(jobDir, { recursive: true });
+      fs.mkdirSync(jobDir, { recursive: true, mode: 0o700 });
       const rawExt = path.extname(uploadedFile.originalname || '').toLowerCase();
       const safeExt = ALLOWED_EXTENSIONS.has(rawExt) ? rawExt : '.mp4';
       const inputPath = path.join(jobDir, `input${safeExt}`);
 
       try {
-        fs.renameSync(uploadedFile.path, inputPath);
+        try {
+          fs.renameSync(uploadedFile.path, inputPath);
+        } catch {
+          fs.copyFileSync(uploadedFile.path, inputPath);
+          safeUnlink(uploadedFile.path);
+        }
       } catch {
-        fs.copyFileSync(uploadedFile.path, inputPath);
         safeUnlink(uploadedFile.path);
+        safeRemoveDir(jobDir);
+        res.status(500).json({ error: '保存上传视频失败，请重试。' });
+        return;
       }
 
       let originalName = 'video.mp4';
@@ -780,6 +923,11 @@ async function startServer() {
       return;
     }
 
+    if (activePipelines >= MAX_CONCURRENT_PIPELINES) {
+      res.status(503).json({ error: '服务端当前并发任务较多，请稍后再试。' });
+      return;
+    }
+
     // Reset failed state if retrying
     job.errorMessage = null;
     job.status = 'processing';
@@ -817,7 +965,9 @@ async function startServer() {
       res.status(404).json({ error: '原始视频不存在或已清理。' });
       return;
     }
+    const ext = path.extname(job.inputPath).toLowerCase();
     res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('Content-Type', VIDEO_MIME_BY_EXT[ext] || 'video/mp4');
     res.sendFile(job.inputPath);
   });
 
@@ -862,10 +1012,16 @@ async function startServer() {
     const baseName = path
       .basename(job.metadata.originalName, path.extname(job.metadata.originalName))
       .replace(/[^\w\u4e00-\u9fa5\-_. ]+/g, '_')
+      .replace(/^\.+/, '')
       .slice(0, 60);
     const downloadFilename = `${baseName || 'video'}_净音降噪.mp4`;
     res.setHeader('Cache-Control', 'private, no-store');
-    res.download(job.outputPath, downloadFilename);
+    res.setHeader('Content-Type', 'video/mp4');
+    res.download(job.outputPath, downloadFilename, (err) => {
+      if (err && !res.headersSent) {
+        res.status(404).json({ error: '导出的视频尚未就绪或已清理。' });
+      }
+    });
   });
 
   app.delete('/api/jobs/:jobId', (req, res) => {
@@ -890,6 +1046,10 @@ async function startServer() {
       res.status(500).json({ error: '服务器处理请求时出错，请稍后重试。' });
       return;
     }
+  });
+
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({ error: '请求的接口不存在。' });
   });
 
   if (process.env.NODE_ENV !== 'production') {

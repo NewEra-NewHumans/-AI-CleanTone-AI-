@@ -79,11 +79,21 @@ export function ResultPage({ t, job, onReprocess }: ResultPageProps) {
 
   const handleSaveVideo = async () => {
     const targetUrl = job.downloadUrl || job.denoisedUrl;
-    if (!targetUrl || isDownloading) return;
+    if (
+      !targetUrl ||
+      isDownloading ||
+      (!targetUrl.startsWith('blob:') && !targetUrl.startsWith('/api/jobs/'))
+    ) {
+      return;
+    }
     setIsDownloading(true);
     setSaveFeedback(null);
 
-    const baseName = job.metadata.originalName.replace(/\.[^/.]+$/, '');
+    const baseName = job.metadata.originalName
+      .replace(/\.[^/.]+$/, '')
+      .replace(/[^\w\u4e00-\u9fa5\-_. ]+/g, '_')
+      .replace(/^\.+/, '')
+      .slice(0, 60);
     const filename = `${baseName || 'video'}_${t.downloadSuffix}.mp4`;
 
     try {
