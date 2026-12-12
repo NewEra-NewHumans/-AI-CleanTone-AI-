@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { BrandMark } from './components/BrandMark';
 import { HomePage } from './components/HomePage';
 import { LanguageSwitcher } from './components/LanguageSwitcher';
+import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { ProcessingPage } from './components/ProcessingPage';
 import { ResultPage } from './components/ResultPage';
 import {
@@ -502,7 +503,10 @@ export default function App() {
             </span>
           </nav>
 
-          <LanguageSwitcher value={lang} onChange={setLang} />
+          <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton lang={lang} />
+            <LanguageSwitcher value={lang} onChange={setLang} />
+          </div>
         </div>
       </header>
 
@@ -568,6 +572,8 @@ export default function App() {
       <footer className="border-t border-slate-200/60 py-5 px-4 text-center text-xs text-slate-400">
         {t.footerText}
       </footer>
+
+      <OfflineIndicator lang={lang} />
     </div>
   );
 }

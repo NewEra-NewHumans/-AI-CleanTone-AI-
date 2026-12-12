@@ -71,10 +71,10 @@ async function ensureLocalEngines(
       progress: 8,
     });
 
-    const origin = window.location.origin;
+    const baseUrl = new URL(import.meta.env.BASE_URL, window.location.href).href;
     await cachedFFmpeg.load({
-      coreURL: `${origin}/ffmpeg-core/ffmpeg-core.js`,
-      wasmURL: `${origin}/ffmpeg-core/ffmpeg-core.wasm`,
+      coreURL: `${baseUrl}ffmpeg-core/ffmpeg-core.js`,
+      wasmURL: `${baseUrl}ffmpeg-core/ffmpeg-core.wasm`,
     });
   }
 
