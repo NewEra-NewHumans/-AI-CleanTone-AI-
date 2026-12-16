@@ -1,4 +1,4 @@
-name: Deploy Web PWA & Release Android APK
+name: Build & Release Web, Android, Windows, macOS
 
 on:
   push:
@@ -54,7 +54,7 @@ jobs:
 
   build-android-apk:
     permissions:
-      contents: write
+      contents: read
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -101,7 +101,75 @@ jobs:
           name: CleanTone-AI-Android-Debug-APK
           path: android/app/build/outputs/apk/debug/app-debug.apk
 
-      - name: Publish GitHub Release
+  build-windows:
+    permissions:
+      contents: read
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies & build Windows desktop (NSIS + Portable)
+        shell: bash
+        run: |
+          npm install --legacy-peer-deps
+          npm run build
+          npx electron-builder --win --publish never
+
+      - name: Upload Windows Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: CleanTone-AI-Windows
+          path: release-desktop/*.exe
+
+  build-macos:
+    permissions:
+      contents: read
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies & build macOS desktop (Universal DMG + Portable ZIP)
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          npm install --legacy-peer-deps
+          npm run build
+          npx electron-builder --mac --publish never
+
+      - name: Upload macOS Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: CleanTone-AI-macOS
+          path: |
+            release-desktop/*.dmg
+            release-desktop/*.zip
+
+  publish-release:
+    needs: [build-android-apk, build-windows, build-macos]
+    if: always() && (needs.build-android-apk.result == 'success' || needs.build-windows.result == 'success' || needs.build-macos.result == 'success')
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Publish Unified GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REF_FULL: ${{ github.ref }}
@@ -113,13 +181,29 @@ jobs:
           else
             TAG="v1.0.${GITHUB_RUN_NUM}"
           fi
-          APK_FILE="CleanTone-AI-${TAG}-android.apk"
-          cp android/app/build/outputs/apk/debug/app-debug.apk "$APK_FILE"
+
+          mkdir -p staged
+          if [ -f "release-assets/app-debug.apk" ]; then
+            cp "release-assets/app-debug.apk" "staged/CleanTone-AI-${TAG}-android.apk"
+          fi
+          shopt -s nullglob
+          for f in release-assets/*.exe release-assets/*.dmg release-assets/*.zip; do
+            cp "$f" staged/
+          done
+
+          FILES=(staged/*)
+          if [ ${#FILES[@]} -eq 0 ]; then
+            echo "No release artifacts found to publish."
+            exit 1
+          fi
+
+          NOTES=$'桌面端与移动端安装包：\n\n- **Windows 安装版**：`CleanTone-AI-Setup-*-x64.exe`（双击引导安装）\n- **Windows 免安装版**：`CleanTone-AI-Portable-*-x64.exe`（单文件绿色版，双击即用）\n- **macOS 安装版**：`CleanTone-AI-*-universal.dmg`（Apple Silicon + Intel 通用，拖入 Applications）\n- **macOS 免安装版**：`CleanTone-AI-*-universal-mac.zip`（解压后直接打开 `CleanTone AI.app`）\n- **Android 安装包**：`CleanTone-AI-*-android.apk`\n\n> 注：未配置开发者数字签名的桌面包首次打开时，如遇 macOS Gatekeeper 或 Windows SmartScreen 提示，可右键“打开”或在“系统设置 → 隐私与安全性”中允许运行。iPhone/iPad 用户可直接在 Safari 打开 GitHub Pages 网页版并「添加到主屏幕」离线使用。'
+
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$APK_FILE" --clobber
+            gh release upload "$TAG" "${FILES[@]}" --clobber
           else
-            gh release create "$TAG" "$APK_FILE" \
+            gh release create "$TAG" "${FILES[@]}" \
               --title "清音 AI（CleanTone AI）${TAG}" \
-              --notes "Android 安装包（直接下载下方 .apk 文件安装即可）。iPhone/iPad 用户可直接在 Safari 打开 GitHub Pages 网页版并「添加到主屏幕」离线使用。" \
+              --notes "$NOTES" \
               --latest
           fi

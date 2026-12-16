@@ -1,15 +1,34 @@
 import { useEffect, useState } from 'react';
-import { AlertCircle, ArrowLeft, Check, Loader2, ShieldCheck, Wand2 } from 'lucide-react';
+import {
+  AlertCircle,
+  ArrowLeft,
+  Check,
+  Loader2,
+  ShieldCheck,
+  Sparkles,
+  Square,
+  Wand2,
+} from 'lucide-react';
 import type { Translations } from '../i18n';
-import type { DenoiseJobInfo, ProcessingMode, ProcessingStage } from '../types';
+import type {
+  BatchQueueItem,
+  DenoisePreset,
+  ProcessingMode,
+  ProcessingStage,
+} from '../types';
 import { formatBytes, formatDuration } from '../utils/format';
 
 interface ProcessingPageProps {
   t: Translations;
-  job: DenoiseJobInfo;
+  items: BatchQueueItem[];
+  activeItemId: string | null;
   processingMode: ProcessingMode;
+  denoisePreset: DenoisePreset;
+  isQueueRunning: boolean;
   onChangeMode: (mode: ProcessingMode) => void;
+  onChangePreset: (preset: DenoisePreset) => void;
   onStartDenoise: () => void;
+  onStopQueue: () => void;
   onBackHome: () => void;
 }
 
@@ -32,17 +51,31 @@ const STAGE_ORDER: Record<ProcessingStage, number> = {
 
 export function ProcessingPage({
   t,
-  job,
+  items,
+  activeItemId,
   processingMode,
+  denoisePreset,
+  isQueueRunning,
   onChangeMode,
+  onChangePreset,
   onStartDenoise,
+  onStopQueue,
   onBackHome,
 }: ProcessingPageProps) {
   const [elapsedSec, setElapsedSec] = useState(0);
 
-  const isProcessing = job.status === 'processing';
-  const isFailed = job.status === 'failed';
-  const currentOrder = STAGE_ORDER[job.stage];
+  const activeItem =
+    items.find((item) => item.id === activeItemId) ??
+    items.find((item) => item.job.status === 'processing') ??
+    items.find((item) => item.job.status === 'failed') ??
+    items[0];
+
+  const job = activeItem?.job;
+  const isBatch = items.length > 1;
+  const isProcessing = isQueueRunning || job?.status === 'processing';
+  const hasFailed = items.some((item) => item.job.status === 'failed');
+  const completedCount = items.filter((item) => item.job.status === 'completed').length;
+  const currentOrder = job ? STAGE_ORDER[job.stage] : -1;
 
   useEffect(() => {
     if (!isProcessing) {
@@ -55,6 +88,8 @@ export function ProcessingPage({
     }, 500);
     return () => window.clearInterval(timer);
   }, [isProcessing]);
+
+  if (!job) return null;
 
   return (
     <div className="mx-auto w-full max-w-5xl px-4 py-6 sm:px-6 sm:py-10">
@@ -75,8 +110,8 @@ export function ProcessingPage({
       </div>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:gap-8">
-        {/* Left: Video Preview Card */}
-        <div className="lg:col-span-7">
+        {/* Left: Video Preview & Batch Queue Card */}
+        <div className="space-y-4 lg:col-span-7">
           <div className="rounded-3xl bg-white p-4 sm:p-6 shadow-[0_14px_40px_-14px_rgba(30,27,75,0.12)]">
             <div className="overflow-hidden rounded-2xl bg-slate-950 aspect-video">
               <video
@@ -111,6 +146,80 @@ export function ProcessingPage({
               </div>
             </div>
           </div>
+
+          {isBatch && (
+            <div className="rounded-3xl bg-white p-4 sm:p-5 shadow-[0_14px_40px_-14px_rgba(30,27,75,0.1)]">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-slate-900 font-mono-tabular">
+                  {t.batchProgressTitle(completedCount, items.length)}
+                </h3>
+                <span className="text-xs text-slate-400 font-mono-tabular">
+                  {Math.round((completedCount / items.length) * 100)}%
+                </span>
+              </div>
+
+              <div className="mt-2.5 h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-[#1E1B4B] via-[#312E81] to-[#4F46E5] transition-transform duration-300 origin-left"
+                  style={{
+                    transform: `scaleX(${Math.max(0.02, completedCount / items.length)})`,
+                  }}
+                />
+              </div>
+
+              <ul className="mt-3 max-h-52 space-y-2 overflow-y-auto pr-1">
+                {items.map((item, idx) => {
+                  const status = item.job.status;
+                  const isCurrent = item.id === activeItem?.id && isProcessing;
+                  return (
+                    <li
+                      key={item.id}
+                      className={`flex items-center justify-between gap-3 rounded-2xl px-3 py-2 text-xs transition-colors ${
+                        isCurrent
+                          ? 'bg-indigo-50/90 ring-1 ring-indigo-200'
+                          : 'bg-[#F8FAFC]'
+                      }`}
+                    >
+                      <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-white text-[11px] font-semibold text-slate-700 font-mono-tabular shadow-xs">
+                          {status === 'completed' ? (
+                            <Check className="h-3.5 w-3.5 text-emerald-600" />
+                          ) : isCurrent || status === 'processing' ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-700" />
+                          ) : (
+                            idx + 1
+                          )}
+                        </span>
+                        <span className="truncate font-medium text-slate-800">
+                          {item.selection.name}
+                        </span>
+                      </div>
+
+                      <span
+                        className={`shrink-0 font-mono-tabular font-medium ${
+                          status === 'completed'
+                            ? 'text-emerald-700'
+                            : status === 'failed'
+                              ? 'text-rose-600'
+                              : status === 'processing'
+                                ? 'text-indigo-700'
+                                : 'text-slate-400'
+                        }`}
+                      >
+                        {status === 'completed'
+                          ? t.itemStatusDone
+                          : status === 'failed'
+                            ? t.itemStatusFailed
+                            : status === 'processing'
+                              ? t.itemStatusProcessing(item.job.progress)
+                              : t.itemStatusPending}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
         </div>
 
         {/* Right: AI Denoising Controls & Live Progress */}
@@ -123,6 +232,52 @@ export function ProcessingPage({
               <p className="mt-2 text-sm leading-relaxed text-slate-600">
                 {t.processDesc}
               </p>
+
+              {/* Acoustic Denoise Preset Selector (Standard vs AI Video / Flow Lite) */}
+              <div className="mt-4">
+                <p className="mb-1.5 text-xs font-semibold text-slate-600">
+                  {t.presetLabel}
+                </p>
+                <div
+                  role="tablist"
+                  aria-label={t.presetLabel}
+                  className="grid grid-cols-2 rounded-2xl bg-slate-100 p-1"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    disabled={isProcessing}
+                    aria-selected={denoisePreset === 'standard'}
+                    onClick={() => onChangePreset('standard')}
+                    className={`min-h-[40px] rounded-xl px-2 py-1.5 text-xs font-semibold transition-all disabled:opacity-60 cursor-pointer truncate ${
+                      denoisePreset === 'standard'
+                        ? 'bg-white text-indigo-800 shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {t.presetStandardTitle}
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    disabled={isProcessing}
+                    aria-selected={denoisePreset === 'ai_video'}
+                    onClick={() => onChangePreset('ai_video')}
+                    className={`flex min-h-[40px] items-center justify-center gap-1 rounded-xl px-2 py-1.5 text-xs font-semibold transition-all disabled:opacity-60 cursor-pointer truncate ${
+                      denoisePreset === 'ai_video'
+                        ? 'bg-white text-indigo-800 shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Sparkles className="h-3.5 w-3.5 shrink-0 text-indigo-600" />
+                    <span className="truncate">{t.presetAiVideoTitle}</span>
+                  </button>
+                </div>
+
+                <p className="mt-1.5 text-xs leading-relaxed text-slate-500">
+                  {denoisePreset === 'ai_video' ? t.presetAiVideoDesc : t.presetStandardDesc}
+                </p>
+              </div>
 
               {/* Mode Selector */}
               <div className="mt-4">
@@ -174,9 +329,9 @@ export function ProcessingPage({
               {isProcessing && (
                 <div className="mt-5 rounded-2xl bg-indigo-50/70 p-4">
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 text-sm font-semibold text-indigo-950">
+                    <div className="flex min-w-0 items-center gap-2 text-sm font-semibold text-indigo-950">
                       <Loader2 className="h-4 w-4 shrink-0 animate-spin text-indigo-700" />
-                      <span>{job.stageLabel}</span>
+                      <span className="truncate">{job.stageLabel}</span>
                     </div>
                     <span className="shrink-0 text-sm font-semibold text-indigo-700 font-mono-tabular">
                       {job.progress}%
@@ -199,7 +354,7 @@ export function ProcessingPage({
                 </div>
               )}
 
-              {isFailed && (
+              {!isProcessing && hasFailed && (
                 <div
                   role="alert"
                   className="mt-5 flex items-start gap-2.5 rounded-2xl bg-rose-50 p-4 text-sm text-rose-700"
@@ -248,7 +403,7 @@ export function ProcessingPage({
               </ol>
             </div>
 
-            <div className="mt-7">
+            <div className="mt-7 space-y-2.5">
               <button
                 type="button"
                 onClick={onStartDenoise}
@@ -264,13 +419,24 @@ export function ProcessingPage({
                   <>
                     <Wand2 className="h-5 w-5 shrink-0" />
                     <span className="truncate">
-                      {isFailed ? t.retryDenoiseCta : t.startDenoiseCta}
+                      {hasFailed ? t.retryDenoiseCta : t.startDenoiseCta}
                     </span>
                   </>
                 )}
               </button>
 
-              <p className="mt-3 text-center text-xs leading-relaxed text-slate-400">
+              {isProcessing && isBatch && (
+                <button
+                  type="button"
+                  onClick={onStopQueue}
+                  className="flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-2xl bg-slate-100 px-4 py-2.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-rose-50 hover:text-rose-700 cursor-pointer whitespace-nowrap"
+                >
+                  <Square className="h-3.5 w-3.5" />
+                  <span>{t.stopQueueBtn}</span>
+                </button>
+              )}
+
+              <p className="mt-2 text-center text-xs leading-relaxed text-slate-400">
                 {t.currentEnginePrefix}
                 {processingMode === 'local' ? t.localEngineName : t.serverEngineName}
               </p>

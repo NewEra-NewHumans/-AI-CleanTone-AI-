@@ -15,7 +15,9 @@ import {
 } from './i18n';
 import type {
   AppPage,
+  BatchQueueItem,
   DenoiseJobInfo,
+  DenoisePreset,
   LocalVideoSelection,
   ProcessingMode,
 } from './types';
@@ -23,27 +25,36 @@ import { readVideoFileMetadata } from './utils/format';
 import {
   LocalDenoiseError,
   runLocalRnnoisePipeline,
-  type LocalStageMessageKey,
 } from './utils/localDenoise';
 
 const MAX_FILE_SIZE_MB = 150;
 const MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024;
 const ALLOWED_EXT_RE = /\.(mp4|mov|m4v|webm|mkv|avi|3gp)$/i;
 
+function makeId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 function createLocalJobDraft(
   selection: LocalVideoSelection,
-  t: Translations
+  t: Translations,
+  mode: ProcessingMode,
+  preset: DenoisePreset
 ): DenoiseJobInfo {
   return {
-    jobId: 'local-device-job',
+    jobId: `local-${selection.id}`,
     accessToken: '',
-    processingMode: 'local',
+    processingMode: mode,
+    preset,
     status: 'uploaded',
     stage: 'ready',
     stageLabel: t.stageReadyLocal,
     progress: 0,
-    engineMode: 'local_rnnoise',
-    engineLabel: t.localEngineName,
+    engineMode: mode === 'local' ? 'local_rnnoise' : 'ffmpeg_adaptive',
+    engineLabel: mode === 'local' ? t.localEngineName : t.serverEngineName,
     metadata: {
       originalName: selection.name,
       sizeBytes: selection.sizeBytes,
@@ -85,14 +96,22 @@ function mapLocalError(err: unknown, t: Translations): string {
 export default function App() {
   const [lang, setLang] = useState<LangCode>(() => detectDefaultLanguage());
   const [page, setPage] = useState<AppPage>('home');
-  const [selection, setSelection] = useState<LocalVideoSelection | null>(null);
+  const [selections, setSelections] = useState<LocalVideoSelection[]>([]);
+  const [queueItems, setQueueItems] = useState<BatchQueueItem[]>([]);
+  const [activeItemId, setActiveItemId] = useState<string | null>(null);
+  const [selectedResultId, setSelectedResultId] = useState<string | null>(null);
   const [processingMode, setProcessingMode] = useState<ProcessingMode>('local');
+  const [denoisePreset, setDenoisePreset] = useState<DenoisePreset>('standard');
+  const [isQueueRunning, setIsQueueRunning] = useState(false);
   const [homeError, setHomeError] = useState<string | null>(null);
-  const [job, setJob] = useState<DenoiseJobInfo | null>(null);
-  const [localStageKey, setLocalStageKey] = useState<LocalStageMessageKey | null>(null);
 
-  const pollTimerRef = useRef<number | null>(null);
-  const denoisedBlobUrlRef = useRef<string | null>(null);
+  const queueItemsRef = useRef<BatchQueueItem[]>([]);
+  const selectionsRef = useRef<LocalVideoSelection[]>([]);
+  const denoisedBlobUrlsRef = useRef<Set<string>>(new Set());
+  const cancelQueueRef = useRef(false);
+
+  queueItemsRef.current = queueItems;
+  selectionsRef.current = selections;
 
   const t = TRANSLATIONS[lang];
 
@@ -107,262 +126,360 @@ export default function App() {
     }
   }, [lang, t.docTitle]);
 
-  const revokeSelectionUrl = useCallback((sel: LocalVideoSelection | null) => {
-    if (sel?.previewUrl) {
-      URL.revokeObjectURL(sel.previewUrl);
+  const revokeSelectionUrls = useCallback((items: LocalVideoSelection[]) => {
+    for (const sel of items) {
+      if (sel.previewUrl) {
+        URL.revokeObjectURL(sel.previewUrl);
+      }
     }
   }, []);
 
-  const revokeDenoisedBlobUrl = useCallback(() => {
-    if (denoisedBlobUrlRef.current) {
-      URL.revokeObjectURL(denoisedBlobUrlRef.current);
-      denoisedBlobUrlRef.current = null;
+  const revokeAllDenoisedBlobUrls = useCallback(() => {
+    for (const url of denoisedBlobUrlsRef.current) {
+      URL.revokeObjectURL(url);
     }
+    denoisedBlobUrlsRef.current.clear();
   }, []);
 
   useEffect(() => {
     return () => {
-      if (pollTimerRef.current !== null) {
-        window.clearInterval(pollTimerRef.current);
+      cancelQueueRef.current = true;
+      for (const sel of selectionsRef.current) {
+        if (sel.previewUrl) {
+          URL.revokeObjectURL(sel.previewUrl);
+        }
       }
-      if (selection?.previewUrl) {
-        URL.revokeObjectURL(selection.previewUrl);
+      for (const url of denoisedBlobUrlsRef.current) {
+        URL.revokeObjectURL(url);
       }
-      if (denoisedBlobUrlRef.current) {
-        URL.revokeObjectURL(denoisedBlobUrlRef.current);
-      }
+      denoisedBlobUrlsRef.current.clear();
     };
-  }, [selection]);
-
-  const cleanupServerJob = useCallback(async (targetJob: DenoiseJobInfo | null) => {
-    if (!targetJob || targetJob.processingMode === 'local' || !targetJob.accessToken) {
-      return;
-    }
-    try {
-      await fetch(`/api/jobs/${targetJob.jobId}`, {
-        method: 'DELETE',
-        headers: { 'x-job-token': targetJob.accessToken },
-      });
-    } catch {
-      // Best-effort cleanup
-    }
   }, []);
 
-  const handleSelectFile = async (file: File) => {
+  const cleanupServerJobs = useCallback(async (items: BatchQueueItem[]) => {
+    const serverJobs = items
+      .map((item) => item.job)
+      .filter((job) => job.processingMode === 'server' && Boolean(job.accessToken));
+
+    await Promise.all(
+      serverJobs.map(async (job) => {
+        try {
+          await fetch(`/api/jobs/${job.jobId}`, {
+            method: 'DELETE',
+            headers: { 'x-job-token': job.accessToken },
+          });
+        } catch {
+          // Best-effort cleanup
+        }
+      })
+    );
+  }, []);
+
+  const handleAddFiles = async (incoming: FileList | File[]) => {
     setHomeError(null);
+    const files = Array.from(incoming);
+    if (files.length === 0) return;
 
-    if (file.size <= 0) {
-      setHomeError(t.errEmptyFile);
-      return;
+    const existingKeys = new Set(
+      selectionsRef.current.map(
+        (item) => `${item.name}::${item.sizeBytes}::${item.file.lastModified}`
+      )
+    );
+
+    const added: LocalVideoSelection[] = [];
+    let skippedCount = 0;
+    let singleRejectReason: string | null = null;
+
+    for (const file of files) {
+      const dedupKey = `${file.name}::${file.size}::${file.lastModified}`;
+      if (existingKeys.has(dedupKey)) {
+        continue;
+      }
+
+      if (file.size <= 0) {
+        skippedCount += 1;
+        singleRejectReason ??= t.errEmptyFile;
+        continue;
+      }
+
+      if (file.size > MAX_FILE_SIZE_BYTES) {
+        skippedCount += 1;
+        singleRejectReason ??= t.errFileTooLarge(MAX_FILE_SIZE_MB);
+        continue;
+      }
+
+      const isVideoMime = file.type.startsWith('video/');
+      const hasAllowedExt = ALLOWED_EXT_RE.test(file.name);
+      if (!isVideoMime && !hasAllowedExt) {
+        skippedCount += 1;
+        singleRejectReason ??= t.errInvalidFormat;
+        continue;
+      }
+
+      const meta = await readVideoFileMetadata(file);
+      if (meta.durationSec !== null && meta.durationSec > 600) {
+        URL.revokeObjectURL(meta.previewUrl);
+        skippedCount += 1;
+        singleRejectReason ??= t.errDurationTooLong;
+        continue;
+      }
+
+      existingKeys.add(dedupKey);
+      added.push({
+        id: makeId(),
+        file,
+        previewUrl: meta.previewUrl,
+        name: file.name || 'video.mp4',
+        sizeBytes: file.size,
+        durationSec: meta.durationSec,
+        width: meta.width,
+        height: meta.height,
+      });
     }
 
-    if (file.size > MAX_FILE_SIZE_BYTES) {
-      setHomeError(t.errFileTooLarge(MAX_FILE_SIZE_MB));
-      return;
+    if (added.length > 0) {
+      setSelections((prev) => [...prev, ...added]);
     }
 
-    const isVideoMime = file.type.startsWith('video/');
-    const hasAllowedExt = ALLOWED_EXT_RE.test(file.name);
-    if (!isVideoMime && !hasAllowedExt) {
-      setHomeError(t.errInvalidFormat);
-      return;
+    if (skippedCount > 0) {
+      setHomeError(
+        files.length === 1 && singleRejectReason
+          ? singleRejectReason
+          : t.batchSkippedNotice(skippedCount)
+      );
     }
+  };
 
-    revokeSelectionUrl(selection);
-    const meta = await readVideoFileMetadata(file);
-
-    if (meta.durationSec !== null && meta.durationSec > 600) {
-      URL.revokeObjectURL(meta.previewUrl);
-      setHomeError(t.errDurationTooLong);
-      return;
-    }
-
-    setSelection({
-      file,
-      previewUrl: meta.previewUrl,
-      name: file.name || 'video.mp4',
-      sizeBytes: file.size,
-      durationSec: meta.durationSec,
-      width: meta.width,
-      height: meta.height,
+  const handleRemoveSelection = (id: string) => {
+    setSelections((prev) => {
+      const target = prev.find((item) => item.id === id);
+      if (target?.previewUrl) {
+        URL.revokeObjectURL(target.previewUrl);
+      }
+      return prev.filter((item) => item.id !== id);
     });
   };
 
-  const handleClearSelection = () => {
-    revokeSelectionUrl(selection);
-    setSelection(null);
+  const handleClearSelections = () => {
+    revokeSelectionUrls(selectionsRef.current);
+    setSelections([]);
     setHomeError(null);
   };
 
   const handleProceedToProcess = () => {
-    if (!selection) return;
-    setProcessingMode('local');
-    setLocalStageKey(null);
-    setJob(createLocalJobDraft(selection, t));
+    if (selections.length === 0) return;
+    const mode: ProcessingMode = 'local';
+    setProcessingMode(mode);
+    const drafts: BatchQueueItem[] = selections.map((sel) => ({
+      id: sel.id,
+      selection: sel,
+      job: createLocalJobDraft(sel, t, mode, denoisePreset),
+      localStageKey: null,
+    }));
+    setQueueItems(drafts);
+    setActiveItemId(drafts[0]?.id ?? null);
+    setSelectedResultId(null);
     setPage('processing');
   };
 
-  const stopPolling = useCallback(() => {
-    if (pollTimerRef.current !== null) {
-      window.clearInterval(pollTimerRef.current);
-      pollTimerRef.current = null;
-    }
-  }, []);
-
-  const startPollingJob = useCallback(
-    (jobId: string, token: string) => {
-      stopPolling();
-      pollTimerRef.current = window.setInterval(async () => {
-        try {
-          const res = await fetch(`/api/jobs/${jobId}`, {
-            headers: { 'x-job-token': token },
-          });
-          if (!res.ok) {
-            stopPolling();
-            return;
-          }
-          const latest = (await res.json()) as DenoiseJobInfo;
-          setJob({ ...latest, processingMode: 'server' });
-
-          if (latest.status === 'completed') {
-            stopPolling();
-            setPage('result');
-          } else if (latest.status === 'failed') {
-            stopPolling();
-          }
-        } catch {
-          // Keep polling on transient hiccup
-        }
-      }, 450);
+  const patchQueueItem = useCallback(
+    (
+      itemId: string,
+      updater: (prev: BatchQueueItem) => BatchQueueItem
+    ) => {
+      setQueueItems((prev) =>
+        prev.map((item) => (item.id === itemId ? updater(item) : item))
+      );
     },
-    [stopPolling]
+    []
   );
 
-  const runServerModeUploadAndProcess = async () => {
-    if (!selection) return;
+  const runServerItem = useCallback(
+    async (
+      item: BatchQueueItem,
+      preset: DenoisePreset,
+      curLang: LangCode
+    ): Promise<boolean> => {
+      const tr = TRANSLATIONS[curLang];
+      const itemId = item.id;
 
-    setLocalStageKey(null);
-    setJob((prev) =>
-      prev
-        ? {
-            ...prev,
-            processingMode: 'server',
-            status: 'processing',
-            stage: 'extracting',
-            stageLabel: t.stageUploadingServer(0),
-            progress: 2,
-            engineMode: 'ffmpeg_adaptive',
-            engineLabel: t.serverEngineName,
-            errorMessage: null,
+      patchQueueItem(itemId, (prev) => ({
+        ...prev,
+        localStageKey: null,
+        job: {
+          ...prev.job,
+          processingMode: 'server',
+          preset,
+          status: 'processing',
+          stage: 'extracting',
+          stageLabel: tr.stageUploadingServer(0),
+          progress: 2,
+          engineMode: 'ffmpeg_adaptive',
+          engineLabel: tr.serverEngineName,
+          errorMessage: null,
+        },
+      }));
+
+      const uploadedJob = await new Promise<DenoiseJobInfo>((resolve, reject) => {
+        const formData = new FormData();
+        formData.append('video', item.selection.file, item.selection.name);
+
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', '/api/videos/upload', true);
+
+        xhr.upload.onprogress = (event) => {
+          if (event.lengthComputable && event.total > 0) {
+            const pct = Math.round((event.loaded / event.total) * 100);
+            patchQueueItem(itemId, (prev) => ({
+              ...prev,
+              job: {
+                ...prev.job,
+                stageLabel: TRANSLATIONS[curLang].stageUploadingServer(pct),
+                progress: Math.max(2, Math.round(pct * 0.2)),
+              },
+            }));
           }
-        : null
-    );
+        };
 
-    const uploadedJob = await new Promise<DenoiseJobInfo>((resolve, reject) => {
-      const formData = new FormData();
-      formData.append('video', selection.file, selection.name);
-
-      const xhr = new XMLHttpRequest();
-      xhr.open('POST', '/api/videos/upload', true);
-
-      xhr.upload.onprogress = (event) => {
-        if (event.lengthComputable && event.total > 0) {
-          const pct = Math.round((event.loaded / event.total) * 100);
-          setJob((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  stageLabel: t.stageUploadingServer(pct),
-                  progress: Math.max(2, Math.round(pct * 0.2)),
-                }
-              : null
-          );
-        }
-      };
-
-      xhr.onload = () => {
-        if (xhr.status >= 200 && xhr.status < 300) {
-          try {
-            resolve(JSON.parse(xhr.responseText) as DenoiseJobInfo);
-          } catch {
-            reject(new Error(t.errServerParse));
+        xhr.onload = () => {
+          if (xhr.status >= 200 && xhr.status < 300) {
+            try {
+              resolve(JSON.parse(xhr.responseText) as DenoiseJobInfo);
+            } catch {
+              reject(new Error(tr.errServerParse));
+            }
+          } else {
+            try {
+              const errBody = JSON.parse(xhr.responseText) as { error?: string };
+              reject(new Error(errBody.error || tr.errServerUpload));
+            } catch {
+              reject(new Error(tr.errServerUpload));
+            }
           }
-        } else {
-          try {
-            const errBody = JSON.parse(xhr.responseText) as { error?: string };
-            reject(new Error(errBody.error || t.errServerUpload));
-          } catch {
-            reject(new Error(t.errServerUpload));
-          }
-        }
-      };
+        };
 
-      xhr.onerror = () => {
-        reject(new Error(t.errNetwork));
-      };
+        xhr.onerror = () => {
+          reject(new Error(tr.errNetwork));
+        };
 
-      xhr.send(formData);
-    });
-
-    const res = await fetch(`/api/jobs/${uploadedJob.jobId}/process`, {
-      method: 'POST',
-      headers: { 'x-job-token': uploadedJob.accessToken },
-    });
-
-    if (!res.ok) {
-      const errBody = (await res.json().catch(() => ({}))) as { error?: string };
-      throw new Error(errBody.error || t.errServerStart);
-    }
-
-    const started = (await res.json()) as DenoiseJobInfo;
-    setJob({ ...started, processingMode: 'server' });
-
-    if (started.status === 'completed') {
-      setPage('result');
-    } else {
-      startPollingJob(started.jobId, started.accessToken);
-    }
-  };
-
-  const handleStartDenoise = async () => {
-    if (!job || !selection || job.status === 'processing') return;
-
-    if (processingMode === 'local') {
-      revokeDenoisedBlobUrl();
-      setLocalStageKey('stageLoadingModel');
-      setJob({
-        ...job,
-        processingMode: 'local',
-        status: 'processing',
-        stage: 'extracting',
-        stageLabel: t.stageLoadingModel,
-        progress: 2,
-        engineMode: 'local_rnnoise',
-        engineLabel: t.localEngineName,
-        errorMessage: null,
+        xhr.send(formData);
       });
 
-      try {
-        const result = await runLocalRnnoisePipeline(selection.file, (update) => {
-          setLocalStageKey(update.messageKey);
-          setJob((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  stage: update.stage,
-                  stageLabel: TRANSLATIONS[lang][update.messageKey],
-                  progress: update.progress,
-                }
-              : null
-          );
-        });
+      const res = await fetch(`/api/jobs/${uploadedJob.jobId}/process`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-job-token': uploadedJob.accessToken,
+        },
+        body: JSON.stringify({ preset }),
+      });
 
-        denoisedBlobUrlRef.current = result.outputUrl;
-        setLocalStageKey('stageDoneLocal');
-        setJob((prev) =>
-          prev
-            ? {
-                ...prev,
+      if (!res.ok) {
+        const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(errBody.error || tr.errServerStart);
+      }
+
+      const started = (await res.json()) as DenoiseJobInfo;
+      patchQueueItem(itemId, (prev) => ({
+        ...prev,
+        job: { ...started, processingMode: 'server', preset },
+      }));
+
+      if (started.status === 'completed') {
+        return true;
+      }
+
+      // Poll until completed or failed
+      while (!cancelQueueRef.current) {
+        await new Promise((r) => window.setTimeout(r, 450));
+        const pollRes = await fetch(`/api/jobs/${started.jobId}`, {
+          headers: { 'x-job-token': started.accessToken },
+        });
+        if (!pollRes.ok) {
+          throw new Error(tr.errServerStart);
+        }
+        const latest = (await pollRes.json()) as DenoiseJobInfo;
+        patchQueueItem(itemId, (prev) => ({
+          ...prev,
+          job: { ...latest, processingMode: 'server', preset },
+        }));
+
+        if (latest.status === 'completed') {
+          return true;
+        }
+        if (latest.status === 'failed') {
+          return false;
+        }
+      }
+
+      return false;
+    },
+    [patchQueueItem]
+  );
+
+  const runQueue = useCallback(
+    async (mode: ProcessingMode, preset: DenoisePreset) => {
+      if (isQueueRunning) return;
+      const snapshot = queueItemsRef.current;
+      const targets = snapshot.filter((item) => item.job.status !== 'completed');
+      if (targets.length === 0) return;
+
+      cancelQueueRef.current = false;
+      setIsQueueRunning(true);
+
+      for (const item of targets) {
+        if (cancelQueueRef.current) break;
+
+        setActiveItemId(item.id);
+
+        if (mode === 'local') {
+          const prevDenoised = item.job.denoisedUrl;
+          if (prevDenoised && denoisedBlobUrlsRef.current.has(prevDenoised)) {
+            URL.revokeObjectURL(prevDenoised);
+            denoisedBlobUrlsRef.current.delete(prevDenoised);
+          }
+
+          patchQueueItem(item.id, (prev) => ({
+            ...prev,
+            localStageKey: 'stageLoadingModel',
+            job: {
+              ...prev.job,
+              processingMode: 'local',
+              preset,
+              status: 'processing',
+              stage: 'extracting',
+              stageLabel: TRANSLATIONS[lang].stageLoadingModel,
+              progress: 2,
+              engineMode: 'local_rnnoise',
+              engineLabel: TRANSLATIONS[lang].localEngineName,
+              errorMessage: null,
+            },
+          }));
+
+          try {
+            const result = await runLocalRnnoisePipeline(
+              item.selection.file,
+              (update) => {
+                patchQueueItem(item.id, (prev) => ({
+                  ...prev,
+                  localStageKey: update.messageKey,
+                  job: {
+                    ...prev.job,
+                    stage: update.stage,
+                    stageLabel: TRANSLATIONS[lang][update.messageKey],
+                    progress: update.progress,
+                  },
+                }));
+              },
+              preset
+            );
+
+            denoisedBlobUrlsRef.current.add(result.outputUrl);
+            patchQueueItem(item.id, (prev) => ({
+              ...prev,
+              localStageKey: 'stageDoneLocal',
+              job: {
+                ...prev.job,
                 status: 'completed',
                 stage: 'done',
                 stageLabel: TRANSLATIONS[lang].stageDoneLocal,
@@ -380,84 +497,142 @@ export default function App() {
                   outputSizeBytes: result.outputSizeBytes,
                   processingDurationMs: result.processingDurationMs,
                 },
-              }
-            : null
-        );
-        setPage('result');
-      } catch (err) {
-        setLocalStageKey(null);
-        setJob((prev) =>
-          prev
-            ? {
-                ...prev,
+              },
+            }));
+          } catch (err) {
+            patchQueueItem(item.id, (prev) => ({
+              ...prev,
+              localStageKey: null,
+              job: {
+                ...prev.job,
                 status: 'failed',
                 stage: 'error',
                 stageLabel: TRANSLATIONS[lang].stageFailedLocal,
                 errorMessage: mapLocalError(err, TRANSLATIONS[lang]),
-              }
-            : null
-        );
-      }
-      return;
-    }
-
-    try {
-      await runServerModeUploadAndProcess();
-    } catch (err) {
-      const message =
-        err instanceof Error && err.message ? err.message : t.errNetwork;
-      setJob((prev) =>
-        prev
-          ? {
+              },
+            }));
+          }
+        } else {
+          try {
+            await runServerItem(item, preset, lang);
+          } catch (err) {
+            const message =
+              err instanceof Error && err.message
+                ? err.message
+                : TRANSLATIONS[lang].errNetwork;
+            patchQueueItem(item.id, (prev) => ({
               ...prev,
-              status: 'failed',
-              stage: 'error',
-              stageLabel: t.processErrorTitle,
-              errorMessage: message,
-            }
-          : null
-      );
-    }
+              localStageKey: null,
+              job: {
+                ...prev.job,
+                status: 'failed',
+                stage: 'error',
+                stageLabel: TRANSLATIONS[lang].processErrorTitle,
+                errorMessage: message,
+              },
+            }));
+          }
+        }
+      }
+
+      setIsQueueRunning(false);
+
+      // Evaluate post-queue completion
+      const latestItems = queueItemsRef.current;
+      const firstCompleted = latestItems.find((i) => i.job.status === 'completed');
+      if (firstCompleted) {
+        setSelectedResultId(firstCompleted.id);
+        setPage('result');
+      }
+    },
+    [isQueueRunning, lang, patchQueueItem, runServerItem]
+  );
+
+  const handleStopQueue = () => {
+    cancelQueueRef.current = true;
   };
 
   const handleChangeMode = (nextMode: ProcessingMode) => {
-    if (!selection || job?.status === 'processing') return;
+    if (isQueueRunning) return;
     setProcessingMode(nextMode);
-    setLocalStageKey(null);
-    setJob((prev) =>
-      prev
-        ? {
-            ...prev,
-            processingMode: nextMode,
-            status: 'uploaded',
-            stage: 'ready',
-            errorMessage: null,
-            engineMode: nextMode === 'local' ? 'local_rnnoise' : 'ffmpeg_adaptive',
-            engineLabel:
-              nextMode === 'local' ? t.localEngineName : t.serverEngineName,
-          }
-        : null
+    setQueueItems((prev) =>
+      prev.map((item) =>
+        item.job.status === 'completed'
+          ? item
+          : {
+              ...item,
+              localStageKey: null,
+              job: {
+                ...item.job,
+                processingMode: nextMode,
+                status: 'uploaded',
+                stage: 'ready',
+                errorMessage: null,
+                engineMode:
+                  nextMode === 'local' ? 'local_rnnoise' : 'ffmpeg_adaptive',
+                engineLabel:
+                  nextMode === 'local' ? t.localEngineName : t.serverEngineName,
+              },
+            }
+      )
     );
   };
 
+  const handleChangePreset = (nextPreset: DenoisePreset) => {
+    if (isQueueRunning) return;
+    setDenoisePreset(nextPreset);
+    setQueueItems((prev) =>
+      prev.map((item) =>
+        item.job.status === 'completed'
+          ? item
+          : {
+              ...item,
+              job: {
+                ...item.job,
+                preset: nextPreset,
+                status: 'uploaded',
+                stage: 'ready',
+                errorMessage: null,
+              },
+            }
+      )
+    );
+  };
+
+  const handleRetryFailed = () => {
+    const firstFailed = queueItemsRef.current.find(
+      (item) => item.job.status === 'failed'
+    );
+    if (firstFailed) {
+      setActiveItemId(firstFailed.id);
+    }
+    setPage('processing');
+  };
+
   const handleBackOrReprocess = async () => {
-    stopPolling();
-    const previousJob = job;
-    setJob(null);
-    setLocalStageKey(null);
-    revokeDenoisedBlobUrl();
-    revokeSelectionUrl(selection);
-    setSelection(null);
+    cancelQueueRef.current = true;
+    const previousItems = queueItemsRef.current;
+    setIsQueueRunning(false);
+    setQueueItems([]);
+    setActiveItemId(null);
+    setSelectedResultId(null);
+    revokeAllDenoisedBlobUrls();
+    revokeSelectionUrls(selectionsRef.current);
+    setSelections([]);
     setHomeError(null);
     setProcessingMode('local');
     setPage('home');
-    await cleanupServerJob(previousJob);
+    await cleanupServerJobs(previousItems);
   };
 
-  const activeJob =
-    job && localStageKey
-      ? { ...job, stageLabel: t[localStageKey] }
-      : job;
+  const localizedQueueItems: BatchQueueItem[] = queueItems.map((item) =>
+    item.localStageKey
+      ? {
+          ...item,
+          job: { ...item.job, stageLabel: t[item.localStageKey] },
+        }
+      : item
+  );
 
   return (
     <div className="min-h-dvh flex flex-col bg-[#F5F7FA] text-[#0F172A]">
@@ -466,7 +641,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => {
-              if (page !== 'home' && job?.status !== 'processing') {
+              if (page !== 'home' && !isQueueRunning) {
                 void handleBackOrReprocess();
               }
             }}
@@ -522,17 +697,18 @@ export default function App() {
             >
               <HomePage
                 t={t}
-                selection={selection}
+                selections={selections}
                 errorMessage={homeError}
                 maxFileSizeMb={MAX_FILE_SIZE_MB}
-                onSelectFile={handleSelectFile}
-                onClearSelection={handleClearSelection}
+                onAddFiles={(files) => void handleAddFiles(files)}
+                onRemoveSelection={handleRemoveSelection}
+                onClearSelections={handleClearSelections}
                 onProceedToProcess={handleProceedToProcess}
               />
             </motion.div>
           )}
 
-          {page === 'processing' && activeJob && (
+          {page === 'processing' && localizedQueueItems.length > 0 && (
             <motion.div
               key="page-processing"
               initial={{ opacity: 0, y: 8 }}
@@ -542,16 +718,21 @@ export default function App() {
             >
               <ProcessingPage
                 t={t}
-                job={activeJob}
+                items={localizedQueueItems}
+                activeItemId={activeItemId}
                 processingMode={processingMode}
+                denoisePreset={denoisePreset}
+                isQueueRunning={isQueueRunning}
                 onChangeMode={handleChangeMode}
-                onStartDenoise={() => void handleStartDenoise()}
+                onChangePreset={handleChangePreset}
+                onStartDenoise={() => void runQueue(processingMode, denoisePreset)}
+                onStopQueue={handleStopQueue}
                 onBackHome={() => void handleBackOrReprocess()}
               />
             </motion.div>
           )}
 
-          {page === 'result' && activeJob && (
+          {page === 'result' && localizedQueueItems.length > 0 && (
             <motion.div
               key="page-result"
               initial={{ opacity: 0, y: 8 }}
@@ -561,7 +742,10 @@ export default function App() {
             >
               <ResultPage
                 t={t}
-                job={activeJob}
+                items={localizedQueueItems}
+                selectedItemId={selectedResultId}
+                onSelectItem={setSelectedResultId}
+                onRetryFailed={handleRetryFailed}
                 onReprocess={() => void handleBackOrReprocess()}
               />
             </motion.div>

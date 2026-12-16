@@ -2,6 +2,8 @@ export type AppPage = 'home' | 'processing' | 'result';
 
 export type ProcessingMode = 'local' | 'server';
 
+export type DenoisePreset = 'standard' | 'ai_video';
+
 export type JobStatus = 'uploaded' | 'processing' | 'completed' | 'failed';
 
 export type ProcessingStage =
@@ -14,6 +16,18 @@ export type ProcessingStage =
   | 'error';
 
 export type EngineMode = 'local_rnnoise' | 'ffmpeg_adaptive' | 'external_ai';
+
+export type LocalStageMessageKey =
+  | 'stageLoadingModel'
+  | 'stageLoadingWasm'
+  | 'stageReadingVideo'
+  | 'stageExtractingAudio'
+  | 'stageFilteringLowEnd'
+  | 'stageRunningRnnoise'
+  | 'stageDenoisingFrames'
+  | 'stageMuxingAudio'
+  | 'stageMuxingMp4'
+  | 'stageDoneLocal';
 
 export interface VideoMetadata {
   originalName: string;
@@ -42,6 +56,7 @@ export interface DenoiseJobInfo {
   jobId: string;
   accessToken: string;
   processingMode?: ProcessingMode;
+  preset?: DenoisePreset;
   status: JobStatus;
   stage: ProcessingStage;
   stageLabel: string;
@@ -57,6 +72,7 @@ export interface DenoiseJobInfo {
 }
 
 export interface LocalVideoSelection {
+  id: string;
   file: File;
   previewUrl: string;
   name: string;
@@ -64,4 +80,11 @@ export interface LocalVideoSelection {
   durationSec: number | null;
   width: number | null;
   height: number | null;
+}
+
+export interface BatchQueueItem {
+  id: string;
+  selection: LocalVideoSelection;
+  job: DenoiseJobInfo;
+  localStageKey?: LocalStageMessageKey | null;
 }

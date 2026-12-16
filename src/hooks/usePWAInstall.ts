@@ -19,8 +19,14 @@ export function usePWAInstall() {
     const native = cap?.isNativePlatform?.() === true;
     setIsNativeApp(native);
 
+    const isDesktopApp =
+      window.location.protocol === 'app:' ||
+      Boolean((window as unknown as { desktopApp?: { isDesktop?: boolean } }).desktopApp?.isDesktop) ||
+      /\bElectron\b/i.test(window.navigator.userAgent);
+
     const isStandalone =
       native ||
+      isDesktopApp ||
       window.matchMedia('(display-mode: standalone)').matches ||
       (window.navigator as unknown as { standalone?: boolean }).standalone ===
         true;

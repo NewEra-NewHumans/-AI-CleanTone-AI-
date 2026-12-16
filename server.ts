@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -10,6 +11,7 @@ import multer from 'multer';
 import type {
   AudioMetrics,
   DenoiseJobInfo,
+  DenoisePreset,
   EngineMode,
   ProcessingStage,
   VideoMetadata,
@@ -70,6 +72,7 @@ interface InternalJob {
   progress: number;
   engineMode: EngineMode;
   engineLabel: string;
+  preset: DenoisePreset;
   metadata: VideoMetadata;
   metrics: AudioMetrics | null;
   errorMessage: string | null;
@@ -172,6 +175,7 @@ function toPublicJobInfo(job: InternalJob): DenoiseJobInfo {
     progress: Math.round(job.progress),
     engineMode: job.engineMode,
     engineLabel: job.engineLabel,
+    preset: job.preset,
     metadata: job.metadata,
     metrics: job.metrics,
     errorMessage: job.errorMessage,
@@ -512,16 +516,19 @@ async function processJobPipeline(job: InternalJob): Promise<void> {
     if (!usedExternalAi) {
       job.engineMode = 'ffmpeg_adaptive';
       job.engineLabel = 'FFmpeg 自适应声学降噪引擎';
-      job.stageLabel = '正在消除风声、空调与环境杂音，并增强人声清晰度';
+      job.stageLabel =
+        job.preset === 'ai_video'
+          ? '正在深度消除 Flow Lite 等 AI 视频的高频电流声与底噪'
+          : '正在消除风声、空调与环境杂音，并增强人声清晰度';
 
       // Multi-stage speech-preserving enhancement:
-      // 1) highpass=f=80: remove low-end wind rumble, AC hum, and handling thuds
-      // 2) afftdn=nr=12:nf=-25:tn=1: adaptive FFT spectral denoising with noise tracking (gentle, avoids robotic artifacts)
-      // 3) equalizer=f=2800:t=q:w=1.3:g=2.0: subtle vocal presence boost for intelligibility
-      // 4) speechnorm=e=4:r=0.0003:l=1: smooth dynamic vocal leveling without clipping
-      // 5) loudnorm=I=-16:TP=-1.5:LRA=11: broadcast-grade natural loudness balance
+      // - 'ai_video': targets synthetic high-frequency hiss (>9.2 kHz), low rumble (<95 Hz),
+      //   digital buzz, and silent-gap static commonly present in AI-generated videos (e.g. Flow Lite).
+      // - 'standard': gentle everyday speech enhancement for phone/camera recordings.
       const filterChain =
-        'highpass=f=80,afftdn=nr=12:nf=-25:tn=1,equalizer=f=2800:t=q:w=1.3:g=2.0,speechnorm=e=4:r=0.0003:l=1,loudnorm=I=-16:TP=-1.5:LRA=11';
+        job.preset === 'ai_video'
+          ? 'highpass=f=95,lowpass=f=9200,afftdn=nr=18:nf=-22:tn=1,equalizer=f=2600:t=q:w=1.3:g=2.0,speechnorm=e=5:r=0.0004:l=1,loudnorm=I=-16:TP=-1.5:LRA=11'
+          : 'highpass=f=80,afftdn=nr=12:nf=-25:tn=1,equalizer=f=2800:t=q:w=1.3:g=2.0,speechnorm=e=4:r=0.0003:l=1,loudnorm=I=-16:TP=-1.5:LRA=11';
 
       await runFfmpegWithProgress(
         [
@@ -714,6 +721,7 @@ const upload = multer({
 
 async function startServer() {
   const app = express();
+  const httpServer = http.createServer(app);
   app.disable('x-powered-by');
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -870,6 +878,7 @@ async function startServer() {
           engineLabel: EXTERNAL_AI_URL
             ? 'DeepFilterNet 神经网络模型'
             : 'FFmpeg 自适应声学降噪引擎',
+          preset: 'standard',
           metadata,
           metrics: null,
           errorMessage: null,
@@ -928,7 +937,15 @@ async function startServer() {
       return;
     }
 
+    const bodyPreset =
+      req.body &&
+      typeof req.body === 'object' &&
+      (req.body as { preset?: unknown }).preset === 'ai_video'
+        ? 'ai_video'
+        : 'standard';
+
     // Reset failed state if retrying
+    job.preset = bodyPreset;
     job.errorMessage = null;
     job.status = 'processing';
     job.stage = 'extracting';
@@ -1048,6 +1065,31 @@ async function startServer() {
     }
   });
 
+  if (process.env.NODE_ENV !== 'production') {
+    app.get('/api/dev/security-report.pdf', (_req, res) => {
+      const reportPath = path.resolve(
+        process.cwd(),
+        'reports',
+        'CleanTone-AI-Security-Audit-Report.pdf'
+      );
+      if (!fs.existsSync(reportPath)) {
+        res.status(404).json({ error: 'Report not found.' });
+        return;
+      }
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('Content-Type', 'application/pdf');
+      res.download(
+        reportPath,
+        'CleanTone-AI-Security-Audit-Report.pdf',
+        (err) => {
+          if (err && !res.headersSent) {
+            res.status(404).json({ error: 'Report not found.' });
+          }
+        }
+      );
+    });
+  }
+
   app.all('/api/*', (_req, res) => {
     res.status(404).json({ error: '请求的接口不存在。' });
   });
@@ -1055,7 +1097,10 @@ async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        ws: { server: httpServer },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -1067,7 +1112,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`CleanVoice AI server listening on http://0.0.0.0:${PORT}`);
   });
 }

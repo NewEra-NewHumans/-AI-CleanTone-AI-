@@ -1,0 +1,45 @@
+appId: com.cleantone.ai
+productName: CleanTone AI
+copyright: Copyright © 2026 CleanTone AI
+directories:
+  buildResources: electron/build
+  output: release-desktop
+files:
+  - dist/**/*
+  - electron/main.cjs
+  - electron/preload.cjs
+  - package.json
+asar: true
+win:
+  icon: electron/build/icon.png
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: CleanTone AI
+  artifactName: CleanTone-AI-Setup-${version}-win-${arch}.${ext}
+portable:
+  artifactName: CleanTone-AI-Portable-${version}-win-${arch}.${ext}
+mac:
+  icon: electron/build/icon.png
+  category: public.app-category.video
+  target:
+    - target: dmg
+      arch:
+        - universal
+    - target: zip
+      arch:
+        - universal
+dmg:
+  artifactName: CleanTone-AI-${version}-mac-${arch}.${ext}
+zip:
+  artifactName: CleanTone-AI-Portable-${version}-mac-${arch}.${ext}

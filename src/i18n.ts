@@ -124,6 +124,35 @@ export interface Translations {
   errServerUpload: string;
   errNetwork: string;
   errServerStart: string;
+
+  // Batch upload & AI-video preset
+  chooseFolderCta: string;
+  addMoreVideosCta: string;
+  clearAllBtn: string;
+  batchSelectedSummary: (count: number, sizeText: string) => string;
+  batchSkippedNotice: (count: number) => string;
+  startBatchCta: (count: number) => string;
+  removeItemLabel: string;
+  presetLabel: string;
+  presetStandardTitle: string;
+  presetStandardDesc: string;
+  presetAiVideoTitle: string;
+  presetAiVideoDesc: string;
+  batchProgressTitle: (done: number, total: number) => string;
+  stopQueueBtn: string;
+  itemStatusPending: string;
+  itemStatusProcessing: (pct: number) => string;
+  itemStatusDone: string;
+  itemStatusFailed: string;
+  batchResultTitle: (done: number, total: number) => string;
+  batchResultDesc: string;
+  downloadAllBtn: (count: number) => string;
+  downloadingAllBtn: (current: number, total: number) => string;
+  retryFailedBtn: string;
+  batchItemDownload: string;
+  batchItemPreview: string;
+  batchSaveSuccess: (count: number) => string;
+  batchPartialFailedNotice: (failedCount: number) => string;
 }
 
 export const TRANSLATIONS: Record<LangCode, Translations> = {
@@ -235,6 +264,34 @@ export const TRANSLATIONS: Record<LangCode, Translations> = {
     errServerUpload: '视频上传失败，请检查格式后重试。',
     errNetwork: '网络连接异常，请检查网络后重试。',
     errServerStart: '启动服务端降噪任务失败，请重试。',
+
+    chooseFolderCta: '批量选择文件夹',
+    addMoreVideosCta: '继续添加视频',
+    clearAllBtn: '清空列表',
+    batchSelectedSummary: (count, sizeText) => `已加入 ${count} 个视频 · 共 ${sizeText}`,
+    batchSkippedNotice: (count) => `已自动跳过 ${count} 个无效、超长或超过限制的文件。`,
+    startBatchCta: (count) => `进入 AI 批量降噪（${count} 个视频）`,
+    removeItemLabel: '移除该视频',
+    presetLabel: '降噪场景预设',
+    presetStandardTitle: '日常人声降噪',
+    presetStandardDesc: '适合手机实拍人声，消除风声、空调与环境杂音',
+    presetAiVideoTitle: 'AI 视频去底噪（Flow Lite 等）',
+    presetAiVideoDesc: '针对 AI 生成视频的高频电流声、金属杂音与静音底噪深度消除',
+    batchProgressTitle: (done, total) => `批量队列进度：${done} / ${total}`,
+    stopQueueBtn: '停止后续队列',
+    itemStatusPending: '等待处理',
+    itemStatusProcessing: (pct) => `处理中 ${pct}%`,
+    itemStatusDone: '已完成',
+    itemStatusFailed: '处理失败',
+    batchResultTitle: (done, total) => `已完成 ${done} / ${total} 个视频降噪`,
+    batchResultDesc: '点击右侧任意已完成视频即可在左侧实时对比原声与降噪效果，或一键批量导出全部 MP4。',
+    downloadAllBtn: (count) => `一键全部下载（${count} 个 MP4）`,
+    downloadingAllBtn: (current, total) => `正在依次导出（${current}/${total}）...`,
+    retryFailedBtn: '重试失败视频',
+    batchItemDownload: '下载',
+    batchItemPreview: '试听对比',
+    batchSaveSuccess: (count) => `已依次发起 ${count} 个降噪 MP4 视频下载，请查看浏览器的下载文件夹。`,
+    batchPartialFailedNotice: (failedCount) => `有 ${failedCount} 个视频处理未成功，可点击下方按钮重试或先下载已完成视频。`,
   },
 
   en: {
@@ -346,6 +403,34 @@ export const TRANSLATIONS: Record<LangCode, Translations> = {
     errServerUpload: 'Upload failed. Please check the video format and retry.',
     errNetwork: 'Network error. Please check your connection and retry.',
     errServerStart: 'Could not start server processing. Please retry.',
+
+    chooseFolderCta: 'Import Folder',
+    addMoreVideosCta: 'Add More Videos',
+    clearAllBtn: 'Clear All',
+    batchSelectedSummary: (count, sizeText) => `${count} videos queued · Total ${sizeText}`,
+    batchSkippedNotice: (count) => `Skipped ${count} unsupported, oversized, or over-length file(s).`,
+    startBatchCta: (count) => `Batch AI Denoise (${count} videos)`,
+    removeItemLabel: 'Remove video',
+    presetLabel: 'Denoising Preset',
+    presetStandardTitle: 'Standard Speech',
+    presetStandardDesc: 'Best for camera & phone clips: removes wind, fan, and room noise',
+    presetAiVideoTitle: 'AI Video Anti-Static (Flow Lite)',
+    presetAiVideoDesc: 'Deep removal of synthetic hiss, metallic buzz, and silent-gap static from AI videos',
+    batchProgressTitle: (done, total) => `Batch Queue: ${done} / ${total}`,
+    stopQueueBtn: 'Stop Queue',
+    itemStatusPending: 'Queued',
+    itemStatusProcessing: (pct) => `Processing ${pct}%`,
+    itemStatusDone: 'Completed',
+    itemStatusFailed: 'Failed',
+    batchResultTitle: (done, total) => `Completed ${done} of ${total} Videos`,
+    batchResultDesc: 'Click any completed clip on the right to A/B preview on the left, or export all MP4s together.',
+    downloadAllBtn: (count) => `Download All (${count} MP4s)`,
+    downloadingAllBtn: (current, total) => `Exporting ${current}/${total}...`,
+    retryFailedBtn: 'Retry Failed Clips',
+    batchItemDownload: 'Save',
+    batchItemPreview: 'Compare',
+    batchSaveSuccess: (count) => `Started downloads for ${count} denoised MP4 files. Check your Downloads folder.`,
+    batchPartialFailedNotice: (failedCount) => `${failedCount} clip(s) did not complete. You can retry failed items or download the completed ones.`,
   },
 
   fil: {
@@ -457,6 +542,34 @@ export const TRANSLATIONS: Record<LangCode, Translations> = {
     errServerUpload: 'Nabigo ang pag-upload. Tingnan ang format ng video.',
     errNetwork: 'May problema sa koneksyon. Pakisubukan uli.',
     errServerStart: 'Hindi masimulan ang pagproseso sa server.',
+
+    chooseFolderCta: 'Mag-import ng Folder',
+    addMoreVideosCta: 'Magdagdag ng Video',
+    clearAllBtn: 'I-clear Lahat',
+    batchSelectedSummary: (count, sizeText) => `${count} video ang napili · Kabuuan ${sizeText}`,
+    batchSkippedNotice: (count) => `Nilaktawan ang ${count} hindi suportado o sobrang laking file.`,
+    startBatchCta: (count) => `Batch AI Denoise (${count} video)`,
+    removeItemLabel: 'Alisin ang video',
+    presetLabel: 'Preset ng Paglinis',
+    presetStandardTitle: 'Karaniwang Boses',
+    presetStandardDesc: 'Para sa tunog ng hangin, electric fan, at ingay sa paligid',
+    presetAiVideoTitle: 'AI Video Anti-Static (Flow Lite)',
+    presetAiVideoDesc: 'Malalim na pagtanggal ng high-frequency hiss at static ng AI-generated video',
+    batchProgressTitle: (done, total) => `Queue: ${done} / ${total}`,
+    stopQueueBtn: 'Ihinto ang Queue',
+    itemStatusPending: 'Naghihintay',
+    itemStatusProcessing: (pct) => `Pinoproseso ${pct}%`,
+    itemStatusDone: 'Tapos na',
+    itemStatusFailed: 'Nabigo',
+    batchResultTitle: (done, total) => `Tapos ang ${done} sa ${total} Video`,
+    batchResultDesc: 'Pumili ng video sa kanan para marinig ang paghahambing, o i-download lahat ng MP4.',
+    downloadAllBtn: (count) => `I-download Lahat (${count} MP4)`,
+    downloadingAllBtn: (current, total) => `Nag-e-export ${current}/${total}...`,
+    retryFailedBtn: 'Ulitin ang Mga Nabigo',
+    batchItemDownload: 'I-save',
+    batchItemPreview: 'Ihambing',
+    batchSaveSuccess: (count) => `Sinimulan ang pag-download ng ${count} MP4 file.`,
+    batchPartialFailedNotice: (failedCount) => `${failedCount} video ang hindi natapos. Maaaring subukan muli.`,
   },
 
   vi: {
@@ -568,6 +681,34 @@ export const TRANSLATIONS: Record<LangCode, Translations> = {
     errServerUpload: 'Tải lên thất bại. Vui lòng kiểm tra định dạng video.',
     errNetwork: 'Lỗi kết nối mạng. Vui lòng thử lại.',
     errServerStart: 'Không thể khởi chạy tác vụ trên máy chủ.',
+
+    chooseFolderCta: 'Chọn Thư Mục',
+    addMoreVideosCta: 'Thêm Video',
+    clearAllBtn: 'Xóa Tất Cả',
+    batchSelectedSummary: (count, sizeText) => `Đã chọn ${count} video · Tổng ${sizeText}`,
+    batchSkippedNotice: (count) => `Đã bỏ qua ${count} tệp không hợp lệ hoặc vượt giới hạn.`,
+    startBatchCta: (count) => `Lọc Ồn Hàng Loạt (${count} video)`,
+    removeItemLabel: 'Xóa video',
+    presetLabel: 'Chế độ lọc nhiễu',
+    presetStandardTitle: 'Giọng Nói Tiêu Chuẩn',
+    presetStandardDesc: 'Khử tiếng gió, điều hòa và tạp âm môi trường tự nhiên',
+    presetAiVideoTitle: 'Khử Nhiễu Video AI (Flow Lite)',
+    presetAiVideoDesc: 'Loại bỏ sâu tiếng rè tần số cao, tiếng xì và tạp âm nền của video AI',
+    batchProgressTitle: (done, total) => `Tiến độ hàng đợi: ${done} / ${total}`,
+    stopQueueBtn: 'Dừng Hàng Đợi',
+    itemStatusPending: 'Đang chờ',
+    itemStatusProcessing: (pct) => `Đang xử lý ${pct}%`,
+    itemStatusDone: 'Hoàn tất',
+    itemStatusFailed: 'Thất bại',
+    batchResultTitle: (done, total) => `Đã xong ${done} / ${total} Video`,
+    batchResultDesc: 'Chọn một video ở bên phải để nghe so sánh A/B hoặc tải xuống toàn bộ MP4.',
+    downloadAllBtn: (count) => `Tải Tất Cả (${count} MP4)`,
+    downloadingAllBtn: (current, total) => `Đang tải ${current}/${total}...`,
+    retryFailedBtn: 'Thử Lại Video Lỗi',
+    batchItemDownload: 'Tải về',
+    batchItemPreview: 'So sánh',
+    batchSaveSuccess: (count) => `Đã bắt đầu tải xuống ${count} tệp MP4 đã lọc ồn.`,
+    batchPartialFailedNotice: (failedCount) => `Có ${failedCount} video xử lý chưa thành công.`,
   },
 
   my: {
@@ -679,6 +820,34 @@ export const TRANSLATIONS: Record<LangCode, Translations> = {
     errServerUpload: 'Upload မအောင်မြင်ပါ။ ဗီဒီယိုဖော်မတ်ကို စစ်ဆေးပါ။',
     errNetwork: 'အင်တာနက်ချိတ်ဆက်မှု အမှားရှိနေသည်။',
     errServerStart: 'ဆာဗာလုပ်ဆောင်မှု စတင်မရပါ။',
+
+    chooseFolderCta: 'ဖိုင်တွဲရွေးမည်',
+    addMoreVideosCta: 'ဗီဒီယိုထပ်ထည့်မည်',
+    clearAllBtn: 'အားလုံးရှင်းမည်',
+    batchSelectedSummary: (count, sizeText) => `ဗီဒီယို ${count} ခု · စုစုပေါင်း ${sizeText}`,
+    batchSkippedNotice: (count) => `ကန့်သတ်ချက်ကျော်နေသော ဖိုင် ${count} ခုကို ကျော်လိုက်ပါသည်။`,
+    startBatchCta: (count) => `AI ဖြင့် အစုလိုက်သန့်စင်မည် (${count})`,
+    removeItemLabel: 'ဖယ်ရှားရန်',
+    presetLabel: 'ဆူညံသံဖယ်ရှားမှု ပုံစံ',
+    presetStandardTitle: 'ပုံမှန် စကားသံ',
+    presetStandardDesc: 'လေသံ၊ ပန်ကာသံနှင့် ပတ်ဝန်းကျင်ဆူညံသံများအတွက်',
+    presetAiVideoTitle: 'AI ဗီဒီယို ဆူညံသံဖယ်ရှားမှု (Flow Lite)',
+    presetAiVideoDesc: 'AI ဖန်တီးဗီဒီယိုများ၏ အသံတိုးတိုးဆူညံသံနှင့် လျှပ်စစ်သံများကို ဖယ်ရှားသည်',
+    batchProgressTitle: (done, total) => `စီစဉ်မှု အခြေအနေ: ${done} / ${total}`,
+    stopQueueBtn: 'တန်းစီမှု ရပ်မည်',
+    itemStatusPending: 'စောင့်ဆိုင်းနေ',
+    itemStatusProcessing: (pct) => `စီမံနေသည် ${pct}%`,
+    itemStatusDone: 'ပြီးစီးပြီ',
+    itemStatusFailed: 'မအောင်မြင်ပါ',
+    batchResultTitle: (done, total) => `ဗီဒီယို ${done} / ${total} ခု ပြီးစီးပါပြီ`,
+    batchResultDesc: 'ညာဘက်မှ ဗီဒီယိုကို ရွေးချယ်နားထောင်ပြီး MP4 ဖိုင်များကို ဒေါင်းလုဒ်ဆွဲနိုင်ပါသည်။',
+    downloadAllBtn: (count) => `အားလုံးဒေါင်းလုဒ်ဆွဲမည် (${count} MP4)`,
+    downloadingAllBtn: (current, total) => `ထုတ်ယူနေသည် ${current}/${total}...`,
+    retryFailedBtn: 'မအောင်မြင်သည်များ ထပ်ကြိုးစားမည်',
+    batchItemDownload: 'သိမ်းမည်',
+    batchItemPreview: 'နှိုင်းယှဉ်မည်',
+    batchSaveSuccess: (count) => `MP4 ဖိုင် ${count} ခုကို စတင်ဒေါင်းလုဒ်ဆွဲနေပါပြီ။`,
+    batchPartialFailedNotice: (failedCount) => `ဗီဒီယို ${failedCount} ခု မပြီးဆုံးသေးပါ။`,
   },
 
   ne: {
@@ -790,6 +959,33 @@ export const TRANSLATIONS: Record<LangCode, Translations> = {
     errServerUpload: 'अपलोड असफल भयो। भिडियो फर्म्याट जाँच गर्नुहोस्।',
     errNetwork: 'नेटवर्क समस्या देखियो। फेरि प्रयास गर्नुहोस्।',
     errServerStart: 'सर्भर प्रोसेसिङ सुरु गर्न सकिएन।',
+    chooseFolderCta: 'फोल्डर छान्नुहोस्',
+    addMoreVideosCta: 'थप भिडियो जोड्नुहोस्',
+    clearAllBtn: 'सबै हटाउनुहोस्',
+    batchSelectedSummary: (count, sizeText) => `${count} भिडियो छानियो · जम्मा ${sizeText}`,
+    batchSkippedNotice: (count) => `${count} अमान्य वा सीमा नाघेको फाइल छोडियो।`,
+    startBatchCta: (count) => `एकसाथ AI सफाइ सुरु गर्नुहोस् (${count})`,
+    removeItemLabel: 'भिडियो हटाउनुहोस्',
+    presetLabel: 'सफाइ प्रिसेट',
+    presetStandardTitle: 'सामान्य बोली सफाइ',
+    presetStandardDesc: 'हावा, पंखा र कोठाको हल्ला हटाउन उपयुक्त',
+    presetAiVideoTitle: 'AI भिडियो सफाइ (Flow Lite)',
+    presetAiVideoDesc: 'AI बाट बनेका भिडियोको हाई-फ्रिक्वेन्सी hiss र स्थिर आवाज गहिराइमा हटाउँछ',
+    batchProgressTitle: (done, total) => `क्यु प्रगति: ${done} / ${total}`,
+    stopQueueBtn: 'क्यु रोक्नुहोस्',
+    itemStatusPending: 'पर्खाइमा',
+    itemStatusProcessing: (pct) => `सफाइ हुँदै ${pct}%`,
+    itemStatusDone: 'पूरा भयो',
+    itemStatusFailed: 'असफल',
+    batchResultTitle: (done, total) => `${done} / ${total} भिडियो पूरा भयो`,
+    batchResultDesc: 'दायाँपट्टिको भिडियो छानेर तुलना सुन्नुहोस् वा सबै MP4 एकसाथ डाउनलोड गर्नुहोस्।',
+    downloadAllBtn: (count) => `सबै डाउनलोड (${count} MP4)`,
+    downloadingAllBtn: (current, total) => `डाउनलोड हुँदै ${current}/${total}...`,
+    retryFailedBtn: 'असफल भिडियो पुनः प्रयास',
+    batchItemDownload: 'सेभ',
+    batchItemPreview: 'तुलना',
+    batchSaveSuccess: (count) => `${count} सफा MP4 फाइल डाउनलोड सुरु भयो।`,
+    batchPartialFailedNotice: (failedCount) => `${failedCount} भिडियो पूरा हुन सकेन।`,
   },
 
   hi: {
@@ -901,6 +1097,34 @@ export const TRANSLATIONS: Record<LangCode, Translations> = {
     errServerUpload: 'अपलोड विफल रहा। वीडियो फ़ॉर्मैट जांचें।',
     errNetwork: 'नेटवर्क त्रुटि। कृपया कनेक्शन जांच कर दोबारा कोशिश करें।',
     errServerStart: 'सर्वर प्रोसेसिंग शुरू नहीं हो सकी।',
+
+    chooseFolderCta: 'फ़ोल्डर चुनें',
+    addMoreVideosCta: 'और वीडियो जोड़ें',
+    clearAllBtn: 'सभी हटाएं',
+    batchSelectedSummary: (count, sizeText) => `${count} वीडियो चुने गए · कुल ${sizeText}`,
+    batchSkippedNotice: (count) => `${count} अमान्य या सीमा से बड़ी फ़ाइलें छोड़ दी गईं।`,
+    startBatchCta: (count) => `बैच AI प्रोसेसिंग (${count} वीडियो)`,
+    removeItemLabel: 'वीडियो हटाएं',
+    presetLabel: 'नॉइज़ रिमूवल प्रीसेट',
+    presetStandardTitle: 'सामान्य आवाज़ सफ़ाई',
+    presetStandardDesc: 'हवा, पंखे और आसपास के शोर को हटाने के लिए',
+    presetAiVideoTitle: 'AI वीडियो सफ़ाई (Flow Lite)',
+    presetAiVideoDesc: 'AI वीडियो के हाई-फ़्रीक्वेंसी हिस्स, मेटैलिक बज़ और बैकग्राउंड स्टैटिक को हटाता है',
+    batchProgressTitle: (done, total) => `कतार प्रगति: ${done} / ${total}`,
+    stopQueueBtn: 'कतार रोकें',
+    itemStatusPending: 'प्रतीक्षा में',
+    itemStatusProcessing: (pct) => `प्रोसेसिंग ${pct}%`,
+    itemStatusDone: 'पूर्ण',
+    itemStatusFailed: 'विफल',
+    batchResultTitle: (done, total) => `${done} / ${total} वीडियो तैयार`,
+    batchResultDesc: 'दाईं ओर किसी भी वीडियो पर क्लिक करके तुलना सुनें या सभी MP4 एक साथ डाउनलोड करें।',
+    downloadAllBtn: (count) => `सभी डाउनलोड करें (${count} MP4)`,
+    downloadingAllBtn: (current, total) => `डाउनलोड हो रहा है ${current}/${total}...`,
+    retryFailedBtn: 'विफल वीडियो पुनः प्रयास करें',
+    batchItemDownload: 'सेव',
+    batchItemPreview: 'तुलना',
+    batchSaveSuccess: (count) => `${count} साफ़ किए गए MP4 वीडियो डाउनलोड होने शुरू हो गए हैं।`,
+    batchPartialFailedNotice: (failedCount) => `${failedCount} वीडियो पूरे नहीं हो सके।`,
   },
 };
 

@@ -1,21 +1,15 @@
 import { FFmpeg } from '@ffmpeg/ffmpeg';
 import { Rnnoise } from '@shiguredo/rnnoise-wasm';
-import type { ProcessingStage } from '../types';
+import type {
+  DenoisePreset,
+  LocalStageMessageKey,
+  ProcessingStage,
+} from '../types';
+
+export type { LocalStageMessageKey };
 
 let cachedFFmpeg: FFmpeg | null = null;
 let cachedRnnoise: Rnnoise | null = null;
-
-export type LocalStageMessageKey =
-  | 'stageLoadingModel'
-  | 'stageLoadingWasm'
-  | 'stageReadingVideo'
-  | 'stageExtractingAudio'
-  | 'stageFilteringLowEnd'
-  | 'stageRunningRnnoise'
-  | 'stageDenoisingFrames'
-  | 'stageMuxingAudio'
-  | 'stageMuxingMp4'
-  | 'stageDoneLocal';
 
 export type LocalDenoiseErrorCode =
   | 'NO_AUDIO_TRACK'
@@ -133,10 +127,9 @@ function computeRmsDb(samples: Float32Array): number | null {
   return Math.round(20 * Math.log10(rms) * 10) / 10;
 }
 
-function applyHighPass80Hz(samples: Float32Array): Float32Array {
+function applyHighPass(samples: Float32Array, cutoffHz: number): Float32Array {
   const fs = 48000;
-  const f0 = 80;
-  const omega = (2 * Math.PI * f0) / fs;
+  const omega = (2 * Math.PI * cutoffHz) / fs;
   const sinW = Math.sin(omega);
   const cosW = Math.cos(omega);
   const alpha = sinW / (2 * Math.SQRT1_2);
@@ -172,9 +165,48 @@ function applyHighPass80Hz(samples: Float32Array): Float32Array {
   return out;
 }
 
+function applyLowPass(samples: Float32Array, cutoffHz: number): Float32Array {
+  const fs = 48000;
+  const omega = (2 * Math.PI * cutoffHz) / fs;
+  const sinW = Math.sin(omega);
+  const cosW = Math.cos(omega);
+  const alpha = sinW / (2 * Math.SQRT1_2);
+
+  const b0 = (1 - cosW) / 2;
+  const b1 = 1 - cosW;
+  const b2 = (1 - cosW) / 2;
+  const a0 = 1 + alpha;
+  const a1 = -2 * cosW;
+  const a2 = 1 - alpha;
+
+  const nb0 = b0 / a0;
+  const nb1 = b1 / a0;
+  const nb2 = b2 / a0;
+  const na1 = a1 / a0;
+  const na2 = a2 / a0;
+
+  const out = new Float32Array(samples.length);
+  let x1 = 0;
+  let x2 = 0;
+  let y1 = 0;
+  let y2 = 0;
+
+  for (let i = 0; i < samples.length; i++) {
+    const x0 = samples[i];
+    const y0 = nb0 * x0 + nb1 * x1 + nb2 * x2 - na1 * y1 - na2 * y2;
+    x2 = x1;
+    x1 = x0;
+    y2 = y1;
+    y1 = y0;
+    out[i] = y0;
+  }
+  return out;
+}
+
 export async function runLocalRnnoisePipeline(
   file: File,
-  onProgress: (update: LocalDenoiseProgress) => void
+  onProgress: (update: LocalDenoiseProgress) => void,
+  preset: DenoisePreset = 'standard'
 ): Promise<LocalDenoiseResult> {
   const startedAt = performance.now();
   const { ffmpeg, rnnoise } = await ensureLocalEngines(onProgress);
@@ -274,7 +306,8 @@ export async function runLocalRnnoisePipeline(
       progress: 36,
     });
 
-    const highPassed = applyHighPass80Hz(rawFloat);
+    const hpCutoff = preset === 'ai_video' ? 95 : 80;
+    const highPassed = applyHighPass(rawFloat, hpCutoff);
 
     onProgress({
       stage: 'denoising',
@@ -284,8 +317,9 @@ export async function runLocalRnnoisePipeline(
 
     const frameSize = rnnoise.frameSize;
     const totalFrames = Math.ceil(sampleCount / frameSize);
-    const denoisedFloat = new Float32Array(sampleCount);
+    let denoisedFloat: Float32Array = new Float32Array(sampleCount);
     const frameBuf = new Float32Array(frameSize);
+    let envGain = 1;
 
     const denoiseState = rnnoise.createDenoiseState();
     try {
@@ -299,12 +333,32 @@ export async function runLocalRnnoisePipeline(
         }
 
         const vad = denoiseState.processFrame(frameBuf);
-        const dryMix = vad > 0.2 ? 0.08 : 0.03;
+        const dryMix =
+          preset === 'ai_video'
+            ? vad > 0.35
+              ? 0.03
+              : 0.0
+            : vad > 0.2
+              ? 0.08
+              : 0.03;
         const wetMix = 1 - dryMix;
 
-        for (let i = 0; i < len; i++) {
-          denoisedFloat[start + i] =
-            frameBuf[i] * wetMix + highPassed[start + i] * dryMix;
+        if (preset === 'ai_video') {
+          const targetGain = vad >= 0.22 ? 1.0 : 0.25;
+          const coeff = targetGain > envGain ? 0.65 : 0.16;
+          const nextGain = envGain + (targetGain - envGain) * coeff;
+          const denom = Math.max(1, len);
+          for (let i = 0; i < len; i++) {
+            const g = envGain + ((nextGain - envGain) * i) / denom;
+            denoisedFloat[start + i] =
+              (frameBuf[i] * wetMix + highPassed[start + i] * dryMix) * g;
+          }
+          envGain = nextGain;
+        } else {
+          for (let i = 0; i < len; i++) {
+            denoisedFloat[start + i] =
+              frameBuf[i] * wetMix + highPassed[start + i] * dryMix;
+          }
         }
 
         if (f % 400 === 0) {
@@ -319,6 +373,11 @@ export async function runLocalRnnoisePipeline(
       }
     } finally {
       denoiseState.destroy();
+    }
+
+    if (preset === 'ai_video') {
+      // Soft high-frequency roll-off at 9.2 kHz to suppress synthetic digital hiss from AI videos (e.g. Flow Lite)
+      denoisedFloat = applyLowPass(denoisedFloat, 9200);
     }
 
     const denoisedRmsDb = computeRmsDb(denoisedFloat);
