@@ -14,21 +14,16 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  deploy-pages:
+  build-pages:
     permissions:
       contents: read
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 22
 
@@ -40,13 +35,23 @@ jobs:
           VITE_BASE_PATH: /${{ github.event.repository.name }}/
         run: npm run build
 
-      - name: Setup Pages
-        uses: actions/configure-pages@v5
-
       - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v4
         with:
           path: ./dist
+
+  deploy-pages:
+    needs: build-pages
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
 
       - name: Deploy to GitHub Pages
         id: deployment
@@ -58,10 +63,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 22
 
@@ -96,7 +101,7 @@ jobs:
           ./gradlew assembleDebug --no-daemon
 
       - name: Upload APK Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: CleanTone-AI-Android-Debug-APK
           path: android/app/build/outputs/apk/debug/app-debug.apk
@@ -107,10 +112,10 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 22
 
@@ -122,7 +127,7 @@ jobs:
           npx electron-builder --win --publish never
 
       - name: Upload Windows Artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: CleanTone-AI-Windows
           path: release-desktop/*.exe
@@ -133,10 +138,10 @@ jobs:
     runs-on: macos-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 22
 
@@ -149,7 +154,7 @@ jobs:
           npx electron-builder --mac --publish never
 
       - name: Upload macOS Artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: CleanTone-AI-macOS
           path: |
@@ -164,7 +169,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Download build artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: release-assets
           merge-multiple: true
@@ -172,6 +177,8 @@ jobs:
       - name: Publish Unified GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TARGET_SHA: ${{ github.sha }}
           GITHUB_REF_FULL: ${{ github.ref }}
           GITHUB_REF_SHORT: ${{ github.ref_name }}
           GITHUB_RUN_NUM: ${{ github.run_number }}
@@ -183,13 +190,14 @@ jobs:
           fi
 
           mkdir -p staged
-          if [ -f "release-assets/app-debug.apk" ]; then
-            cp "release-assets/app-debug.apk" "staged/CleanTone-AI-${TAG}-android.apk"
-          fi
-          shopt -s nullglob
-          for f in release-assets/*.exe release-assets/*.dmg release-assets/*.zip; do
-            cp "$f" staged/
-          done
+          while IFS= read -r -d '' f; do
+            base="$(basename "$f")"
+            if [ "$base" = "app-debug.apk" ]; then
+              cp "$f" "staged/CleanTone-AI-${TAG}-android.apk"
+            else
+              cp "$f" "staged/$base"
+            fi
+          done < <(find release-assets -type f \( -name '*.apk' -o -name '*.exe' -o -name '*.dmg' -o -name '*.zip' \) -print0)
 
           FILES=(staged/*)
           if [ ${#FILES[@]} -eq 0 ]; then
@@ -197,12 +205,14 @@ jobs:
             exit 1
           fi
 
-          NOTES=$'桌面端与移动端安装包：\n\n- **Windows 安装版**：`CleanTone-AI-Setup-*-x64.exe`（双击引导安装）\n- **Windows 免安装版**：`CleanTone-AI-Portable-*-x64.exe`（单文件绿色版，双击即用）\n- **macOS 安装版**：`CleanTone-AI-*-universal.dmg`（Apple Silicon + Intel 通用，拖入 Applications）\n- **macOS 免安装版**：`CleanTone-AI-*-universal-mac.zip`（解压后直接打开 `CleanTone AI.app`）\n- **Android 安装包**：`CleanTone-AI-*-android.apk`\n\n> 注：未配置开发者数字签名的桌面包首次打开时，如遇 macOS Gatekeeper 或 Windows SmartScreen 提示，可右键“打开”或在“系统设置 → 隐私与安全性”中允许运行。iPhone/iPad 用户可直接在 Safari 打开 GitHub Pages 网页版并「添加到主屏幕」离线使用。'
+          NOTES=$'桌面端与移动端安装包：\n\n- **Windows 安装版**：`CleanTone-AI-Setup-*-win-x64.exe`（双击引导安装）\n- **Windows 免安装版**：`CleanTone-AI-Portable-*-win-x64.exe`（单文件绿色版，双击即用）\n- **macOS 安装版**：`CleanTone-AI-*-mac-universal.dmg`（Apple Silicon + Intel 通用，拖入 Applications）\n- **macOS 免安装版**：`CleanTone-AI-Portable-*-mac-universal.zip`（解压后直接打开 `CleanTone AI.app`）\n- **Android 安装包**：`CleanTone-AI-*-android.apk`\n\n> 注：未配置开发者数字签名的桌面包首次打开时，如遇 macOS Gatekeeper 或 Windows SmartScreen 提示，可右键“打开”或在“系统设置 → 隐私与安全性”中允许运行。iPhone/iPad 用户可直接在 Safari 打开 GitHub Pages 网页版并「添加到主屏幕」离线使用。'
 
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "${FILES[@]}" --clobber
+          if gh release view "$TAG" -R "$GH_REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${FILES[@]}" -R "$GH_REPO" --clobber
           else
             gh release create "$TAG" "${FILES[@]}" \
+              -R "$GH_REPO" \
+              --target "$TARGET_SHA" \
               --title "清音 AI（CleanTone AI）${TAG}" \
               --notes "$NOTES" \
               --latest

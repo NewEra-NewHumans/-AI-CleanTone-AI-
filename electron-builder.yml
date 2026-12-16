@@ -9,6 +9,8 @@ files:
   - electron/main.cjs
   - electron/preload.cjs
   - package.json
+  - "!node_modules/**/*"
+npmRebuild: false
 asar: true
 win:
   icon: electron/build/icon.png
@@ -32,6 +34,7 @@ portable:
 mac:
   icon: electron/build/icon.png
   category: public.app-category.video
+  artifactName: CleanTone-AI-Portable-${version}-mac-${arch}.${ext}
   target:
     - target: dmg
       arch:
@@ -41,5 +44,3 @@ mac:
         - universal
 dmg:
   artifactName: CleanTone-AI-${version}-mac-${arch}.${ext}
-zip:
-  artifactName: CleanTone-AI-Portable-${version}-mac-${arch}.${ext}

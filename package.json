@@ -1,5 +1,7 @@
 {
   "name": "react-example",
+  "description": "CleanTone AI — On-device neural voice denoising for mobile and desktop videos.",
+  "author": "CleanTone AI",
   "private": true,
   "version": "1.0.0",
   "type": "module",
